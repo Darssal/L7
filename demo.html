@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>L7 #3122 · 面包含判定</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#fff; color:#132f47; font:16px/1.5 system-ui,"Microsoft YaHei",sans-serif }
+  main { max-width:1020px; padding:24px 28px; margin:auto }
+  header,.legend { display:flex; align-items:center; gap:18px; flex-wrap:wrap }
+  header { justify-content:space-between; margin-bottom:14px }
+  h1,h2,p { margin:0 }
+  h1 { font-size:24px }
+  h2 { font-size:18px; margin-bottom:12px }
+  .legend,footer,p,th { color:#41576a; font-size:14px }
+  i { display:inline-block; height:13px; width:13px; border:2px solid; vertical-align:-1px; margin-right:6px }
+  .district { background:#e3efff; border-color:#3971b9 }
+  .parcel { background:#b3e8da; border-color:#097a69 }
+  .hole { background:white; border:2px dashed #b94525 }
+  .outside { background:repeating-linear-gradient(135deg,#ffd6c9 0 3px,#c13a19 3px 5px); border-color:#c13a19 }
+  #cases { display:grid; gap:20px; grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr)) }
+  article { border:1px solid #cbd9e4; border-radius:10px; padding:16px 20px }
+  svg { display:block; margin:auto; width:208px }
+  p { margin:12px 0; text-align:center }
+  table { width:100%; border-collapse:collapse; text-align:center }
+  td,th { padding:7px 3px; border-top:1px solid #e0e6ec }
+  td { font:16px/1.3 Consolas,monospace }
+  td:first-child,th:first-child { text-align:left }
+  td.bad { color:#b23116; background:#fff1ed; font-weight:bold }
+  td.ok { color:#096658; background:#edfaf5 }
+  footer { margin-top:14px }
+</style>
+<main>
+  <header><h1>L7 #3122 · 地块是否完全在区内？</h1>
+    <div class="legend"><span><i class="district"></i>行政区</span><span><i class="parcel"></i>地块</span><span><i class="hole"></i>行政区内洞</span><span><i class="outside"></i>地块超出部分</span></div>
+  </header>
+  <div id="cases">正在加载 L7 Analysis…</div>
+  <footer>前两行只检查带洞的行政区。spatialJoin 按顺序匹配两个目标面，索引 0 为带洞的行政区，索引 1 为同一外框的无洞面。</footer>
+</main>
+<script>
+  // After npm run build, put this file at the root of the L7 checkout and open it.
+  // For ?compare, copy each build's dist/l7-analysis.min.js into its short-SHA folder.
+  const box = (a, b) => [[a,a], [b,a], [b,b], [a,b], [a,a]];
+  const polygon = (...coordinates) => ({
+    type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates }
+  });
+  const input = (...features) => ({ data: { type: 'FeatureCollection', features } });
+  const hole = box(4, 6).reverse();
+  const district = polygon(box(0, 10), hole);
+  const solid = polygon(box(0, 10));
+  const parcels = [polygon(box(1, 9)), polygon(box(1, 9), box(3, 7).reverse())];
+  const names = ['A　地块完整覆盖内洞', 'B　地块也挖去中间区域'];
+  const area = ring => Math.abs(ring.slice(1).reduce((s, [x, y], i) =>
+    s + ring[i][0] * y - x * ring[i][1], 0)) / 2;
+
+  async function run(api, parcel) {
+    const source = input(parcel), target = input(district);
+    const read = async op => (await op).data.features[0].properties;
+    const a = await read(api.within({source, target}));
+    const b = await read(api.contains({source:target, target:source}));
+    const c = await read(api.spatialJoin({source, target:input(district, solid), predicate:'within'}));
+    const remainder = (await api.difference({source, target})).data.features;
+    return { values:[a.within, b.contains, c.joinIndex], remainder };
+  }
+
+  function plot(parcel, remainder, index) {
+    const path = rings => rings.map(r => 'M' + r.map(([x,y]) => x*20 + ',' + (200-y*20)).join('L') + 'Z').join('');
+    return `<svg viewBox="-4 -4 208 208" role="img" aria-label="${names[index]}">
+      <defs><pattern id="h${index}" width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill="#ffd6c9"/>
+        <path d="M-1 1L1 -1 M-1 9L9 -1 M7 9L9 7" stroke="#bd3a1c" stroke-width="2"/>
+      </pattern></defs>
+      <g fill-rule="evenodd" stroke-width="2">
+        <path d="${path(district.geometry.coordinates)}" fill="#e3efff" stroke="#3971b9"/>
+        <path d="${path(parcel.geometry.coordinates)}" fill="#b3e8da" stroke="#097a69"/>
+        ${remainder.map(f=>`<path d="${path(f.geometry.coordinates)}" fill="url(#h${index})"/>`).join('')}
+        <path d="${path([hole])}" fill="none" stroke="#b94525" stroke-dasharray="5 3"/>
+      </g>
+    </svg>`;
+  }
+
+  async function main() {
+    const builds = new URLSearchParams(location.search).has('compare')
+      ? [['原版 a9e4f8b','a9e4f8b'], ['补丁 3c3935f','3c3935f']]
+      : [['本地构建','dist']];
+    const data = [];
+    for (const [label, dir] of builds) {
+      const script = document.createElement('script');
+      script.src = './' + dir + '/l7-analysis.min.js';
+      await new Promise((resolve,reject) => {
+        script.onload = resolve;
+        script.onerror = () => reject(new Error('请先构建并确认 ' + script.src));
+        document.head.append(script);
+      });
+      const results = await Promise.all(parcels.map(parcel => run(window.L7Analysis, parcel)));
+      console.log(label, JSON.stringify(results));
+      data.push(results);
+    }
+    document.querySelector('#cases').innerHTML = parcels.map((parcel,i) => {
+      const {remainder} = data[0][i];
+      const outside = remainder.reduce((total,f)=>total + area(f.geometry.coordinates[0]), 0);
+      const expected = [i === 1, i === 1, i === 0 ? 1 : 0];
+      const rows = ['within','contains','spatialJoin.joinIndex'].map((name,j) => {
+        const cells = data.map(results => {
+          const v = results[i].values[j];
+          return `<td class="${v === expected[j] ? 'ok' : 'bad'}">${v}</td>`;
+        });
+        return `<tr><td>${name}</td>${cells.join('')}</tr>`;
+      });
+      return `<article><h2>${names[i]}</h2>${plot(parcel,remainder,i)}
+        <p>地块减去行政区，剩余面积为 ${outside} 平方单位</p>
+        <table><thead><tr><th>API</th>${builds.map(([name])=>'<th>'+name+'</th>').join('')}</tr></thead>
+        <tbody>${rows.join('')}</tbody></table></article>`;
+    }).join('');
+  }
+  main().catch(e => { document.querySelector('#cases').textContent = e.message; console.error(e); });
+</script>
+</html>
